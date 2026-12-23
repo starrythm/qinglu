@@ -39,7 +39,7 @@ def screen_rect():
 class Recorder:
     def __init__(self, output: Path, rect, fps=30, sound=True, crf=20, cursor=True, resolution='原始分辨率',
                  microphone=False, system_volume=100, microphone_volume=100, window_hwnd=None,
-                 microphone_device='自动选择麦克风'):
+                 microphone_device='自动选择麦克风', click_highlight=False):
         output.mkdir(parents=True, exist_ok=True)
         stamp = dt.datetime.now().strftime('%Y%m%d_%H%M%S_%f')
         self.destination = output / f'录屏_{stamp}.mp4'
@@ -72,6 +72,9 @@ class Recorder:
         self.microphone_volume = max(0,min(100,int(microphone_volume)))
         self.window_hwnd = window_hwnd
         self.window_frames = None
+        self.click_highlight = bool(click_highlight)
+        self.rings = None
+        self.highlight_error = None
         self.inputs = None
         if window_hwnd:
             from window_capture import window_identity
@@ -136,12 +139,19 @@ class Recorder:
             self.capture_wall = time.time()
             self.proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                                          stderr=self.log, creationflags=CREATE_NO_WINDOW)
-            if self.window_frames:self.window_frames.write_to(self.proc,self.rect[2],self.rect[3])
+            if self.window_frames:
+                if self.click_highlight:
+                    from click_highlight import WindowClicks
+                    self.window_frames.clicks=WindowClicks(self.window_hwnd)
+                self.window_frames.write_to(self.proc,self.rect[2],self.rect[3])
             if self.inputs:self.inputs.start(self.capture_wall)
             self.started = time.monotonic()
             time.sleep(0.5)
             if self.proc.poll() is not None:
                 raise RuntimeError((self.work / f'capture{self.index}.log').read_text(errors='replace')[-1800:])
+            if self.click_highlight and not self.window_hwnd:
+                from click_highlight import DesktopRings
+                self.rings=DesktopRings(self.rect);self.highlight_error=self.rings.error
         except Exception:
             if self.window_frames:self.window_frames.close(self.proc);self.window_frames=None
             self._close_audio()
@@ -160,6 +170,7 @@ class Recorder:
         if not self.proc:
             return
         proc, self.proc = self.proc, None
+        if self.rings:self.rings.close();self.rings=None
         try:
             if self.window_frames:
                 self.window_frames.close(proc)

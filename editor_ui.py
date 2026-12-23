@@ -19,7 +19,7 @@ from editor_core import Project
 from editor_player import PEAKS, FrameWorker, Playback, SoundBank, ThumbnailWorker
 import editor_widgets as ui
 from editor_widgets import FONT, RED
-from recorder_ui import ICON
+from recorder_ui import set_icon
 
 VIDEO = '*.mp4 *.mov *.mkv *.avi *.webm *.m4v *.flv *.wmv *.ts'
 AUDIO = '*.mp3 *.wav *.m4a *.aac *.flac *.ogg *.opus *.wma'
@@ -82,8 +82,7 @@ class Editor:
         self.win = win = tk.Toplevel(root)
         win.title('轻录 · 剪辑')
         win.configure(bg=ui.BG)
-        if ICON.exists():
-            win.iconbitmap(str(ICON))
+        set_icon(win)
         self.scale = win.winfo_fpixels('1i') / 96
         sw, sh = win.winfo_screenwidth(), win.winfo_screenheight()
         w, h = min(self.px(1240), round(sw * 0.92)), min(self.px(820), round(sh * 0.9))
@@ -374,7 +373,7 @@ class Editor:
 
     def build_help(self):
         px = self.px
-        self.heading('快捷操作', '点击片段可以修改它，拖动两端裁掉头尾。左右拖动可以放到任意位置，拖到 V2、V3 就叠加在 V1 的画面上。')
+        self.heading('快捷操作')
         for keys, text in HELP:
             row = tk.Frame(self.panel, bg=ui.CARD)
             row.pack(fill='x', pady=(px(9), 0))

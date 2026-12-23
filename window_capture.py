@@ -52,7 +52,7 @@ class WindowFrames:
     def __init__(self,hwnd,cursor,fps):
         self.hwnd=hwnd;self.fps=fps;self.latest=None;self.lock=threading.Lock()
         self.ready=threading.Event();self.ended=threading.Event();self.stop_event=threading.Event()
-        self.error=None;self.writer=None;self.control=None
+        self.error=None;self.writer=None;self.control=None;self.clicks=None
         self.capture=WindowsCapture(window_hwnd=hwnd,cursor_capture=cursor,draw_border=False,
                                     minimum_update_interval=max(1,1000//fps))
         @self.capture.event
@@ -77,6 +77,7 @@ class WindowFrames:
             try:
                 while not self.stop_event.is_set():
                     with self.lock:frame=self.latest
+                    if self.clicks:frame=self.clicks.draw(frame)
                     if frame.shape[:2]!=(height,width):
                         h,w=frame.shape[:2];ratio=min(width/w,height/h)
                         nw,nh=max(1,round(w*ratio)),max(1,round(h*ratio))

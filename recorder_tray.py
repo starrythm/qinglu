@@ -69,7 +69,7 @@ class Tray:
             self.hwnd=u.CreateWindowExW(0,wc.lpszClassName,'轻录托盘',0,0,0,0,0,None,None,wc.hInstance,None)
             if not self.hwnd:return
             nid.hWnd=self.hwnd;nid.uID=1;nid.uFlags=7;nid.uCallbackMessage=0x8001
-            nid.hIcon=u.LoadImageW(None,self.icon,1,32,32,0x0010)
+            nid.hIcon=u.LoadImageW(None,self.icon,1,u.GetSystemMetrics(49),u.GetSystemMetrics(50),0x0010)
             nid.szTip='轻录 · 双击显示面板 · 右键更多操作'
             self.ok=bool(s.Shell_NotifyIconW(0,C.byref(nid)))
             self.ready.set()

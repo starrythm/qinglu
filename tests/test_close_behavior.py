@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
-from recorder_ui import RecorderApp, SingleInstance, load_settings, save_settings
+from recorder_ui import Hotkeys, RecorderApp, SingleInstance, load_settings, save_settings
 
 
 class CloseBehaviorTests(unittest.TestCase):
@@ -18,6 +18,18 @@ class CloseBehaviorTests(unittest.TestCase):
         app.destroy=Mock();app.stop=Mock();app.cancel_countdown=Mock()
         app.close_after_save=False
         return app
+
+    def test_every_hotkey_press_arrives(self):
+        events=queue.Queue()
+        with patch.dict(Hotkeys.KEYS,snapshot=(0x87,'F24'),mute=(0x86,'F23')):  # Keys nobody is using.
+            keys=Hotkeys(events);keys.use('snapshot','mute')
+            self.assertEqual((keys.active,keys.taken),({'snapshot','mute'},set()))
+            other=Hotkeys(events);other.use('mute');self.assertEqual(other.taken,{'mute'})
+            keys.release('mute');other.use('mute');self.assertEqual((other.active,other.taken),({'mute'},set()))
+            for _ in range(20):keys.post(0x0312,83)
+            self.assertEqual([events.get(timeout=2)[1] for _ in range(20)],['snapshot']*20)
+            keys.close();other.close()
+            self.assertFalse(keys.thread.is_alive() or other.thread.is_alive())
 
     def test_second_start_calls_the_first(self):
         name=f'QingLu.Test.{os.getpid()}';calls=queue.Queue()

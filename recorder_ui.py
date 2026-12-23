@@ -21,8 +21,9 @@ MUTED = '#7f8797'
 RED = '#fa5d61'
 CONFIG = ROOT / 'settings.json'
 ICON = ROOT / 'assets' / 'qinglu.ico'
+ICONS = {}  # Loaded once and shared by all windows.
 DEFAULTS = dict(output=str(Path.home() / 'Videos' / '轻录'), fps=30, resolution='原始分辨率',
-                sound=True, microphone=False, microphone_device='自动选择麦克风', system_volume=100, microphone_volume=100, cursor=True, countdown=3, open_after_save=False, topmost=False, close_action='退出应用')
+                sound=True, microphone=False, microphone_device='自动选择麦克风', system_volume=100, microphone_volume=100, cursor=True, click_highlight=True, countdown=3, open_after_save=False, topmost=False, close_action='退出应用')
 RESOLUTIONS = ['原始分辨率', '720p', '1080p', '1440p', '2160p / 4K']
 
 
@@ -105,9 +106,71 @@ def glyph(name, size=32, color=INK):
     return ImageTk.PhotoImage(im.resize((size,size),Image.Resampling.LANCZOS))
 
 
+def set_icon(win):
+    """Give Windows the icon in the exact sizes it shows: scaling another size makes it blurry."""
+    if not ICON.exists():return
+    win.iconbitmap(str(ICON))
+    win.update_idletasks()
+    u=ctypes.WinDLL('user32')  # Own object, so argument types set here cannot disturb other modules.
+    u.GetParent.argtypes=u.GetDpiForWindow.argtypes=[wintypes.HWND];u.GetParent.restype=wintypes.HWND
+    u.LoadImageW.argtypes=[wintypes.HINSTANCE,wintypes.LPCWSTR,wintypes.UINT,ctypes.c_int,ctypes.c_int,wintypes.UINT];u.LoadImageW.restype=wintypes.HANDLE
+    u.SendMessageW.argtypes=[wintypes.HWND,wintypes.UINT,wintypes.WPARAM,wintypes.LPARAM];u.SendMessageW.restype=ctypes.c_ssize_t
+    hwnd=u.GetParent(win.winfo_id()) or win.winfo_id()
+    dpi=u.GetDpiForWindow(hwnd) or 96
+    for kind,size in ((0,16),(1,24)):  # Title bar and taskbar, at 100% scaling.
+        size=round(size*dpi/96);key=(str(ICON),size)
+        if key not in ICONS:ICONS[key]=u.LoadImageW(None,str(ICON),1,size,size,0x0010)
+        if ICONS[key]:u.SendMessageW(hwnd,0x0080,kind,ICONS[key])
+
+
+class Hotkeys:
+    """Global keys, received on their own thread: the window's message loop would swallow most of them."""
+    # F8 and F9 always work, the others only while recording.
+    KEYS=dict(pause=(0x77,'F8'),primary=(0x78,'F9'),snapshot=(0x76,'F7'),mute=(0x75,'F6'),mic_mute=(0x79,'F10'))
+
+    def __init__(self,events):
+        self.events=events;self.names=list(self.KEYS)
+        self.active=set();self.taken=set()  # Taken keys belong to another program.
+        self.ready=threading.Event()
+        self.thread=threading.Thread(target=self.run,name='Hotkeys',daemon=True)
+        self.thread.start();self.ready.wait(3)
+
+    def run(self):
+        u=ctypes.windll.user32;msg=wintypes.MSG()
+        u.PeekMessageW(ctypes.byref(msg),None,0,0,0)  # Creates the message queue others post to.
+        self.ident=ctypes.windll.kernel32.GetCurrentThreadId();self.ready.set()
+        while u.GetMessageW(ctypes.byref(msg),None,0,0)>0:
+            number=msg.wParam
+            if msg.message==0x0312:self.events.put(('hotkey',self.names[number-81],None))
+            elif msg.message==0x8001:
+                name=self.names[number-81]
+                if msg.lParam and name not in self.active:
+                    ok=u.RegisterHotKey(None,number,0x4000,self.KEYS[name][0])
+                    (self.active if ok else self.taken).add(name)
+                    if ok:self.taken.discard(name)
+                elif not msg.lParam and name in self.active:
+                    u.UnregisterHotKey(None,number);self.active.discard(name)
+            elif msg.message==0x8002:self.ready.set()
+        for name in self.active:u.UnregisterHotKey(None,81+self.names.index(name))
+
+    def post(self,message,number=0,value=0):
+        ctypes.windll.user32.PostThreadMessageW(self.ident,message,number,value)
+
+    def change(self,names,wanted):
+        self.ready.clear()
+        for name in names:self.post(0x8001,81+self.names.index(name),wanted)
+        self.post(0x8002);self.ready.wait(1)
+
+    def use(self,*names):self.change(names,1)
+    def release(self,*names):self.change(names,0)
+
+    def close(self):
+        self.post(0x0012);self.thread.join(2)
+
+
 class RecorderApp:
     WIDTH, HEIGHT = 960, 198
-    MINI_WIDTH, MINI_HEIGHT = 398, 82
+    MINI_WIDTH, MINI_HEIGHT = 398, 94
     editor = None
     def __init__(self, root):
         self.root = root
@@ -129,7 +192,7 @@ class RecorderApp:
         self.count_token = 0
         self.close_after_save = False
         self.closed = False
-        self.hotkey_ids = []
+        self.hotkeys = None
         self.drag_origin = None
         self.icons = {}
         self.compact = False
@@ -143,13 +206,14 @@ class RecorderApp:
         self.last_screenshot = None
         self.mini_hint = ''
         self.mini_hint_until = 0
+        self.hotkeys_wanted = False
         root.title('轻录 · 屏幕录制')
         root.configure(bg=PAPER)
         root.overrideredirect(True)
         root.resizable(False, False)
         sw,sh = root.winfo_screenwidth(),root.winfo_screenheight()
         root.geometry(f'{self.WIDTH}x{self.HEIGHT}+{max(0,(sw-self.WIDTH)//2)}+{max(0,(sh-self.HEIGHT)//2)}')
-        if ICON.exists(): root.iconbitmap(str(ICON))
+        set_icon(root)
         self.canvas = tk.Canvas(root, width=self.WIDTH, height=self.HEIGHT, bg=PAPER, highlightthickness=0)
         self.canvas.pack(fill='both', expand=True)
         self.hitboxes = dict(mode=(374,68,469,166), sound=(494,68,599,166),
@@ -262,7 +326,7 @@ class RecorderApp:
                 if done:done()
         frame()
 
-    def draw_mini(self,w=398,h=82):
+    def draw_mini(self,w=398,h=94):
         c=self.canvas;c.delete('all')
         self.roundbox((0,0,w,h),22,PAPER,'#e3e6ed')
         # Drawing primitives for the breathing glow avoid retaining frame images.
@@ -289,19 +353,21 @@ class RecorderApp:
         elif self.hover in ('snapshot','mute'):
             label='截图' if self.hover=='snapshot' else ('取消静音' if self.rec and self.rec.muted.is_set() else '电脑声音静音')
         self.text(timerx+1,h/2+14+25*morph,label,round(11+4*morph),MUTED,'w')
-        x=178;stopx=362
-        self.roundbox((x-18,round(h/2)-18,x+18,round(h/2)+18),18,'#eef1f6')
-        c.create_image(x,h/2,image=self.icon('play' if self.phase=='paused' else 'pause',20,INK if not self.busy else '#b8bfca'))
-        self.roundbox((stopx-18,round(h/2)-18,stopx+18,round(h/2)+18),18,'#ffe8e9')
-        c.create_image(stopx,h/2,image=self.icon('stop',21,RED if not self.busy else '#efa9ac'))
+        x=178;stopx=362;y=38
+        self.roundbox((x-18,y-18,x+18,y+18),18,'#eef1f6')
+        c.create_image(x,y,image=self.icon('play' if self.phase=='paused' else 'pause',20,INK if not self.busy else '#b8bfca'))
+        self.roundbox((stopx-18,y-18,stopx+18,y+18),18,'#ffe8e9')
+        c.create_image(stopx,y,image=self.icon('stop',21,RED if not self.busy else '#efa9ac'))
 
         for name,x in [('snapshot',224),('mute',270),('mic_mute',316)]:
             selected=self.rec and ((name=='mute' and self.rec.muted.is_set()) or (name=='mic_mute' and (self.rec.mic_muted.is_set() or not self.rec.microphone)))
             fill='#fff0d1' if selected else ('#e5eaf2' if self.hover==name else '#eef1f6')
-            self.roundbox((x-18,round(h/2)-18,x+18,round(h/2)+18),18,fill)
+            self.roundbox((x-18,y-18,x+18,y+18),18,fill)
             icon='camera' if name=='snapshot' else ('muted' if selected or not self.settings['sound'] else 'speaker')
             if name=='mic_mute':icon='mic_off' if selected else 'mic'
-            c.create_image(x,h/2,image=self.icon(icon,20,INK if not (name=='snapshot' and self.screenshot_busy) else MUTED))
+            c.create_image(x,y,image=self.icon(icon,20,INK if not (name=='snapshot' and self.screenshot_busy) else MUTED))
+        for name,x in [('pause',178),('snapshot',224),('mute',270),('mic_mute',316),('primary',362)]:
+            if not self.hotkeys or name not in self.hotkeys.taken:self.text(x,71,Hotkeys.KEYS[name][1],12,MUTED,font='Segoe UI',weight='bold')
 
     def fade(self,color):
         if self.render_alpha>=.999:return color
@@ -377,13 +443,12 @@ class RecorderApp:
         self.roundbox((735,77,930,147),35,'#de5056' if self.hover=='primary' and not self.busy else ('#f4a0a3' if self.busy else RED))
         c.create_image(783,112,image=self.icon('stop' if active else 'record',30,'white'))
         self.text(849,112,primary_label,23,'white')
-        self.text(931,173,'F8 暂停  ·  F9 保存',14,MUTED,'e')
 
     def target(self,x,y):
         if self.animating:return None
         if self.compact:
             for name,cx in [('pause',178),('snapshot',224),('mute',270),('mic_mute',316),('primary',362)]:
-                if cx-20<=x<=cx+20 and 20<=y<=63:return name
+                if cx-20<=x<=cx+20 and 18<=y<=80:return name
             return None
         x1,y1,x2,y2=self.hitboxes['edit_last']
         if self.can_edit_last() and x1<=x<=x2 and y1<=y<=y2:return 'edit_last'
@@ -598,7 +663,7 @@ class RecorderApp:
         win=tk.Toplevel(self.root);self.dialog=win
         win.title('轻录 · 设置');win.configure(bg=PAPER)
         win.resizable(False,False)
-        if ICON.exists():win.iconbitmap(str(ICON))
+        set_icon(win)
         win.geometry(f'600x860+{max(0,self.root.winfo_x()+200)}+{max(0,self.root.winfo_y()-180)}')
         win.transient(self.root)
         style=ttk.Style(win);style.theme_use('clam')
@@ -641,7 +706,7 @@ class RecorderApp:
             if audio:audio.terminate()
         field('麦克风设备','microphone_device',devices)
         options=ttk.Frame(frame);options.pack(fill='x',pady=(10,8))
-        for index,(label,key) in enumerate([('录制电脑声音','sound'),('显示鼠标指针','cursor'),('保存后打开文件夹','open_after_save'),('主面板置顶','topmost'),('录制麦克风','microphone')]):
+        for index,(label,key) in enumerate([('录制电脑声音','sound'),('显示鼠标指针','cursor'),('鼠标点击高亮','click_highlight'),('保存后打开文件夹','open_after_save'),('主面板置顶','topmost'),('录制麦克风','microphone')]):
             control=ttk.Checkbutton(options,text=label,variable=vals[key],style='QingCheck.TCheckbutton');control.grid(row=index//2,column=index%2,sticky='w',padx=(0,40),pady=5);widgets.append(control)
         for label,key in [('电脑声音音量','system_volume'),('麦克风音量','microphone_volume')]:
             row=ttk.Frame(frame);row.pack(fill='x',pady=4)
@@ -704,7 +769,7 @@ class RecorderApp:
         elif self.phase in ('recording','paused'):self.stop()
 
     def begin(self):
-        if len(self.hotkey_ids)<2 and not self.tray.ok:
+        if not {'pause','primary'}<=self.hotkeys.active and not self.tray.ok:
             messagebox.showerror('录制控制不可用','快捷键被其他程序占用，托盘也不可用。请关闭占用 F8 / F9 的程序后重启轻录。',parent=self.root)
             return
         if self.mode=='框选区域' and not self.rect:self.choose_region();return
@@ -730,7 +795,8 @@ class RecorderApp:
                                       microphone=self.settings['microphone'],system_volume=self.settings['system_volume'],
                                       microphone_volume=self.settings['microphone_volume'],
                                       microphone_device=self.settings['microphone_device'],
-                                      window_hwnd=self.window_hwnd if self.mode=='指定窗口' else None)
+                                      window_hwnd=self.window_hwnd if self.mode=='指定窗口' else None,
+                                      click_highlight=self.settings['click_highlight'])
                 except Exception as exc:
                     self.phase='idle';self.notice='无法开始录制';self.draw()
                     messagebox.showerror('无法开始录制',str(exc),parent=self.root);return
@@ -789,16 +855,18 @@ class RecorderApp:
         self.editor=Editor(self.root,self.settings['output'],paths,lambda:setattr(self,'editor',None))
 
     def register_hotkeys(self):
-        u=ctypes.windll.user32
-        for ident,key in ((81,0x77),(82,0x78)):
-            if u.RegisterHotKey(None,ident,0x4000,key):self.hotkey_ids.append(ident)
-        if len(self.hotkey_ids)<2:self.notice='快捷键被占用，请用面板按钮'
+        self.hotkeys=Hotkeys(self.events)
+        self.hotkeys.use('pause','primary')
+        if self.hotkeys.taken:self.notice='快捷键被占用，请用面板按钮'
+
+    def recording_hotkeys(self,wanted):
+        """Borrow F6, F7 and F10 from other programs only while recording."""
+        if not self.hotkeys or wanted==self.hotkeys_wanted:return
+        self.hotkeys_wanted=wanted
+        (self.hotkeys.use if wanted else self.hotkeys.release)('snapshot','mute','mic_mute')
 
     def tick(self):
-        msg=wintypes.MSG();u=ctypes.windll.user32
-        while u.PeekMessageW(ctypes.byref(msg),None,0x0312,0x0312,1):
-            if msg.wParam==81:self.pause_resume()
-            elif msg.wParam==82:self.stop()
+        self.recording_hotkeys(self.phase in ('recording','paused'))
         changed=False
         while not self.events.empty():
             action,value,error=self.events.get_nowait()
@@ -809,6 +877,10 @@ class RecorderApp:
                 self.mini_hint_until=time.monotonic()+2
                 if self.phase=='idle' and not self.animating:
                     ctypes.windll.user32.SetWindowDisplayAffinity(self.hwnd(),0)
+                continue
+            if action=='hotkey':
+                {'pause':self.pause_resume,'primary':self.stop,'snapshot':self.take_screenshot,
+                 'mute':self.toggle_recording_mute,'mic_mute':self.toggle_microphone_mute}[value]()
                 continue
             if action.startswith('tray_'):
                 if action=='tray_stop':self.stop()
@@ -823,7 +895,9 @@ class RecorderApp:
                 self.phase='idle';self.notice='录制异常，原始文件已保留';self.close_after_save=False;self.restore()
                 if self.compact:self.transition(False)
                 messagebox.showerror('录制遇到问题',f'{error}\n\n原始文件：{self.rec.work}',parent=self.root)
-            elif action=='start':self.phase='recording';self.notice='正在录制'
+            elif action=='start':
+                self.phase='recording';self.notice='正在录制'
+                if self.rec.highlight_error:self.mini_hint='点击高亮不可用';self.mini_hint_until=time.monotonic()+4
             elif action=='pause':self.phase='paused';self.notice='已暂停'
             elif action=='finish':
                 self.phase='idle';self.last=value;self.notice='已保存 · 打开文件夹';self.restore()
@@ -865,7 +939,7 @@ class RecorderApp:
         self.closed=True
         if self.editor:self.editor.shutdown()
         self.tray.close()
-        for ident in self.hotkey_ids:ctypes.windll.user32.UnregisterHotKey(None,ident)
+        if self.hotkeys:self.hotkeys.close()
         self.root.destroy()
 
 
