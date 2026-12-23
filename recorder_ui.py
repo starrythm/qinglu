@@ -99,12 +99,16 @@ def glyph(name, size=32, color=INK):
         line([(8,8),(24,24)]); line([(24,8),(8,24)])
     elif name == 'minus': line([(7,16),(25,16)])
     elif name == 'down': line([(10,13),(16,19),(22,13)],1.8)
+    elif name == 'scissors':
+        ellipse((4,19,12,27),outline=color); ellipse((20,19,28,27),outline=color)
+        line([(10,20),(22,4)]); line([(22,20),(10,4)])
     return ImageTk.PhotoImage(im.resize((size,size),Image.Resampling.LANCZOS))
 
 
 class RecorderApp:
     WIDTH, HEIGHT = 960, 198
     MINI_WIDTH, MINI_HEIGHT = 398, 82
+    editor = None
     def __init__(self, root):
         self.root = root
         self.settings = load_settings()
@@ -150,7 +154,7 @@ class RecorderApp:
         self.canvas.pack(fill='both', expand=True)
         self.hitboxes = dict(mode=(374,68,469,166), sound=(494,68,599,166),
                              pause=(635,77,705,147), primary=(735,77,930,147),
-                             settings=(789,10,833,53), minimize=(847,10,891,53), close=(902,10,946,53),
+                             edit=(694,13,778,50), edit_last=(270,143,350,171), settings=(789,10,833,53), minimize=(847,10,891,53), close=(902,10,946,53),
                              status=(75,147,349,180))
         self.canvas.bind('<Motion>', self.motion)
         self.canvas.bind('<Leave>', lambda e:self.set_hover(None))
@@ -342,13 +346,21 @@ class RecorderApp:
             if self.hover==name: self.roundbox(self.hitboxes[name],12,'#f1f2f6')
             icon={'settings':'gear','minimize':'minus','close':'close'}[name]
             c.create_image(x,31,image=self.icon(icon,23,MUTED))
+        self.roundbox(self.hitboxes['edit'],18,'#e5eaf2' if self.hover=='edit' and self.phase=='idle' else '#f0f2f6')
+        edit_color=INK if self.phase=='idle' else '#aab2c0'
+        c.create_image(716,31,image=self.icon('scissors',18,edit_color))
+        self.text(748,31,'剪辑',15,edit_color)
         active=self.phase in ('recording','paused','countdown','starting','saving')
         dot=RED if self.phase=='recording' else ('#eba859' if self.phase=='paused' else '#d8dde6')
         c.create_oval(33,96,61,124,fill=self.fade(dot),outline='')
         self.text(80,108,self.elapsed,43,'#111725','w','Consolas','bold')
         msg=self.notice
-        if len(msg)>24: msg=msg[:23]+'…'
+        limit=12 if self.can_edit_last() else 24
+        if len(msg)>limit: msg=msg[:limit-1]+'…'
         self.text(80,156,msg,15,MUTED,'w')
+        if self.can_edit_last():
+            self.roundbox(self.hitboxes['edit_last'],14,'#ffd9db' if self.hover=='edit_last' else '#ffe8e9')
+            self.text(310,157,'剪辑这段',14,RED)
         for x in (361,481,617): c.create_line(x,82,x,145,fill=self.fade('#e5e8ef'),width=1)
         for name,x in [('mode',422),('sound',547)]:
             if self.hover==name and self.phase=='idle': self.roundbox(self.hitboxes[name],13,'#f0f2f6')
@@ -373,7 +385,10 @@ class RecorderApp:
             for name,cx in [('pause',178),('snapshot',224),('mute',270),('mic_mute',316),('primary',362)]:
                 if cx-20<=x<=cx+20 and 20<=y<=63:return name
             return None
+        x1,y1,x2,y2=self.hitboxes['edit_last']
+        if self.can_edit_last() and x1<=x<=x2 and y1<=y<=y2:return 'edit_last'
         for name,(x1,y1,x2,y2) in self.hitboxes.items():
+            if name=='edit_last':continue
             if x1<=x<=x2 and y1<=y<=y2:return name
         return None
 
@@ -405,7 +420,8 @@ class RecorderApp:
         action={'mode':self.open_mode,'sound':self.toggle_sound,'pause':self.pause_resume,
                 'snapshot':self.take_screenshot,'mute':self.toggle_recording_mute,'mic_mute':self.toggle_microphone_mute,
                 'primary':self.primary,'settings':self.open_settings,'minimize':self.minimize,
-                'close':self.close,'status':self.open_last}
+                'close':self.close,'status':self.open_last,'edit':self.open_editor,
+                'edit_last':lambda:self.open_editor([self.last])}
         if name in action: action[name]()
 
     def minimize(self): ctypes.windll.user32.ShowWindow(self.hwnd(),6)
@@ -413,7 +429,7 @@ class RecorderApp:
     def restore(self):
         self.root.deiconify()
         if ctypes.windll.user32.IsIconic(self.hwnd()):ctypes.windll.user32.ShowWindow(self.hwnd(),9)
-        self.root.lift()
+        self.root.lift();self.root.focus_force()
 
     def toggle_recording_mute(self):
         if not self.rec or self.phase not in ('recording','paused'):return
@@ -693,6 +709,7 @@ class RecorderApp:
             return
         if self.mode=='框选区域' and not self.rect:self.choose_region();return
         if self.mode=='指定窗口' and not self.window_hwnd:self.choose_window();return
+        if self.editor:self.editor.stop()
         self.last=None;self.elapsed='00:00:00'
         self.rec=None
         self.phase='countdown';self.count_token+=1
@@ -756,6 +773,21 @@ class RecorderApp:
             try:os.startfile(str(self.last.parent))
             except OSError as exc:messagebox.showerror('无法打开文件夹',str(exc),parent=self.root)
 
+    def can_edit_last(self):
+        return self.phase=='idle' and self.last is not None
+
+    def open_editor(self,paths=()):
+        if self.phase!='idle' or self.busy:return
+        paths=[p for p in paths if p]
+        if self.editor:
+            self.editor.lift()
+            if paths:self.editor.import_files(paths)
+            return
+        from editor_ui import Editor
+        try:Path(self.settings['output']).mkdir(parents=True,exist_ok=True)
+        except OSError:pass
+        self.editor=Editor(self.root,self.settings['output'],paths,lambda:setattr(self,'editor',None))
+
     def register_hotkeys(self):
         u=ctypes.windll.user32
         for ident,key in ((81,0x77),(82,0x78)):
@@ -794,7 +826,7 @@ class RecorderApp:
             elif action=='start':self.phase='recording';self.notice='正在录制'
             elif action=='pause':self.phase='paused';self.notice='已暂停'
             elif action=='finish':
-                self.phase='idle';self.last=value;self.notice='已保存 · 点击打开文件夹';self.restore()
+                self.phase='idle';self.last=value;self.notice='已保存 · 打开文件夹';self.restore()
                 def after_save():
                     if self.settings['open_after_save']:self.open_last()
                     if self.close_after_save:self.destroy()
@@ -822,6 +854,7 @@ class RecorderApp:
         if self.busy or self.animating or self.screenshot_busy:
             messagebox.showinfo('正在处理录制','请等待当前操作完成后再关闭。',parent=self.root);return
         if self.phase=='countdown':self.cancel_countdown()
+        if self.editor and not self.editor.close():return
         if self.phase in ('recording','paused'):
             if messagebox.askyesno('保存录制','停止并保存当前录制，然后退出？',parent=self.root):
                 self.close_after_save=True;self.stop()
@@ -830,6 +863,7 @@ class RecorderApp:
 
     def destroy(self):
         self.closed=True
+        if self.editor:self.editor.shutdown()
         self.tray.close()
         for ident in self.hotkey_ids:ctypes.windll.user32.UnregisterHotKey(None,ident)
         self.root.destroy()
@@ -852,10 +886,44 @@ def create_root():
     return root
 
 
+class SingleInstance:
+    """Only one QingLu per user session; starting it again calls the running one to the front."""
+    def __init__(self,name='QingLu.ScreenRecorder'):
+        self.kernel=k=ctypes.WinDLL('kernel32',use_last_error=True)
+        k.CreateEventW.argtypes=[ctypes.c_void_p,wintypes.BOOL,wintypes.BOOL,wintypes.LPCWSTR];k.CreateEventW.restype=wintypes.HANDLE
+        k.WaitForSingleObject.argtypes=[wintypes.HANDLE,wintypes.DWORD]
+        k.SetEvent.argtypes=k.CloseHandle.argtypes=[wintypes.HANDLE]
+        self.handle=k.CreateEventW(None,False,False,'Local\\'+name)
+        # Without a handle, better start twice than not at all.
+        self.first=not self.handle or ctypes.get_last_error()!=183
+        self.stopped=threading.Event();self.thread=None
+
+    def call_other(self):
+        ctypes.windll.user32.AllowSetForegroundWindow(-1)
+        self.kernel.SetEvent(self.handle)
+
+    def listen(self,called):
+        def wait():
+            while not self.stopped.is_set():
+                if self.kernel.WaitForSingleObject(self.handle,300)==0:called()
+        if self.handle:
+            self.thread=threading.Thread(target=wait,daemon=True);self.thread.start()
+
+    def close(self):
+        self.stopped.set()
+        if self.thread:self.thread.join()
+        if self.handle:self.kernel.CloseHandle(self.handle);self.handle=None
+
+
 def launch():
+    instance=SingleInstance()
+    if not instance.first:
+        instance.call_other();instance.close();return
     root=create_root()
-    RecorderApp(root)
+    app=RecorderApp(root)
+    instance.listen(lambda:app.events.put(('tray_show',None,None)))
     root.mainloop()
+    instance.close()  # From here on a new start is welcome, even while an export still winds down.
 
 
 if __name__=='__main__':launch()

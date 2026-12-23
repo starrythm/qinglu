@@ -71,7 +71,7 @@ try {
     }
     Write-Host '[2/4] Installing QingLu for the current user...'
     New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
-    $files = @('recorder.py','recorder_ui.py','recorder_tray.py','audio_inputs.py','audio_timeline.py','window_capture.py','requirements-lock.txt','LICENSE','README.md','THIRD_PARTY.md')
+    $files = @('recorder.py','recorder_ui.py','recorder_tray.py','audio_inputs.py','audio_timeline.py','window_capture.py','editor_core.py','editor_player.py','editor_ui.py','editor_widgets.py','requirements-lock.txt','LICENSE','README.md','THIRD_PARTY.md')
     # The launcher has a Unicode filename; discover it without depending on console encoding.
     $launchers = @(Get-ChildItem -LiteralPath $source -Filter '*.pyw' -File)
     if ($launchers.Count -ne 1) { throw 'Extract the complete release ZIP before running the installer.' }

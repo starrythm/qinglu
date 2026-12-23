@@ -1,10 +1,12 @@
 import json
+import os
+import queue
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
-from recorder_ui import RecorderApp, load_settings, save_settings
+from recorder_ui import RecorderApp, SingleInstance, load_settings, save_settings
 
 
 class CloseBehaviorTests(unittest.TestCase):
@@ -16,6 +18,16 @@ class CloseBehaviorTests(unittest.TestCase):
         app.destroy=Mock();app.stop=Mock();app.cancel_countdown=Mock()
         app.close_after_save=False
         return app
+
+    def test_second_start_calls_the_first(self):
+        name=f'QingLu.Test.{os.getpid()}';calls=queue.Queue()
+        first=SingleInstance(name)
+        self.assertTrue(first.first);first.listen(lambda:calls.put(1))
+        second=SingleInstance(name)
+        self.assertFalse(second.first);second.call_other();second.close()
+        self.assertEqual(calls.get(timeout=3),1)
+        first.close()
+        third=SingleInstance(name);self.assertTrue(third.first);third.close()
 
     def test_hide_preserves_active_recording(self):
         app=self.app(phase='recording');app.close()
@@ -49,6 +61,20 @@ class CloseBehaviorTests(unittest.TestCase):
         app=self.app(phase='recording')
         with patch('recorder_ui.messagebox.askyesno',return_value=False):app.exit_app()
         app.destroy.assert_not_called();app.stop.assert_not_called()
+
+    def test_unsaved_edit_can_stop_exit(self):
+        app=self.app();app.editor=Mock();app.editor.close.return_value=False
+        app.exit_app();app.destroy.assert_not_called()
+        app.editor.close.return_value=True
+        app.exit_app();app.destroy.assert_called_once()
+
+    def test_edit_last_only_after_saving(self):
+        app=self.app();app.last=None;app.compact=False
+        app.hitboxes=dict(status=(75,147,349,180),edit_last=(270,143,350,171))
+        point=(300,157)
+        self.assertEqual(app.target(*point),'status')
+        app.last=Path('a.mp4');self.assertEqual(app.target(*point),'edit_last')
+        app.phase='recording';self.assertEqual(app.target(*point),'status')
 
     def test_settings_migrate_validate_and_persist(self):
         with tempfile.TemporaryDirectory() as folder:
